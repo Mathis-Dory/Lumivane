@@ -11,8 +11,8 @@ public sealed class MainWindow : Window
 {
     readonly AppModel model;
     readonly Binder binder = new();
-    readonly DispatcherTimer tick = new() { Interval = TimeSpan.FromMilliseconds(33) };
-    bool dirty = true, alertOpen;
+    int refreshQueued;
+    bool alertOpen;
 
     public MainWindow(AppModel model, NavSection start)
     {
@@ -20,21 +20,27 @@ public sealed class MainWindow : Window
         Title = Brand.Name; Width = 960; Height = 692; MinWidth = 960; MinHeight = 640;
         Icon = Tray.WindowIcon();
         Ui.MainWindow = this;
-        Ui.Invalidate = () => dirty = true;
-        model.PropertyChanged += (_, _) => dirty = true;
+        Ui.Invalidate = RequestRefresh;
+        model.PropertyChanged += (_, _) => RequestRefresh();
 
         Content = binder.Build(() => Ui.Dynamic(() => model.Onboarded && model.HasSetup ? "main" : "onboarding",
             () => model.Onboarded && model.HasSetup ? Shell.Build(model, start) : Onboarding.Build(model)));
 
-        tick.Tick += (_, _) => Pump();
-        tick.Start();
-        Opened += (_, _) => { ApplyAppearance(); _ = model.BootOnceAsync(); };
+        // Model notifications coalesce one immediate refresh on the UI dispatcher.
+
+        Opened += (_, _) => { ApplyAppearance(); RequestRefresh(); _ = model.BootOnceAsync(); };
+    }
+
+    void RequestRefresh()
+    {
+        if (Interlocked.Exchange(ref refreshQueued, 1) != 0) return;
+        Dispatcher.UIThread.Post(() => { Interlocked.Exchange(ref refreshQueued, 0); Pump(); }, DispatcherPriority.Normal);
     }
 
     void Pump()
     {
         ApplyAppearance();
-        if (dirty) { dirty = false; binder.Run(); }
+        binder.Run();
         if (model.Error is { } e && !alertOpen)
         {
             alertOpen = true;
